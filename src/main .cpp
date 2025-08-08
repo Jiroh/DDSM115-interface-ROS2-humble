@@ -14,6 +14,7 @@
 #include <geometry_msgs/msg/twist.h>
 #include <FastLED.h>
 #include <std_msgs/msg/int32.h>
+#include "PID.h"
 
 //assign stop pin #1
 const uint8_t stop_button_pin1 = 1;
@@ -26,6 +27,7 @@ CRGB leds[NUM_LEDS];
 
 // serial buffer
 unsigned char sendbuf[32];
+unsigned char recvbuf[32];
 
 //variable
 unsigned long pre_time;
@@ -64,6 +66,9 @@ void timer_callback(rcl_timer_t * timer, int64_t last_call_time)
 }
 
 double w_r=0, w_l=0;
+double current_w_r = 0, current_w_l = 0;
+PID pid_r(0.5, 0.1, 0.1);
+PID pid_l(0.5, 0.1, 0.1);
 //wheel_rad is the wheel radius ,wheel_sep is
 double wheel_rad = 0.100, wheel_sep = 0.235;
 int lowSpeed = 200;
@@ -77,10 +82,13 @@ void subscription_callback(const void *msgin)
   const geometry_msgs__msg__Twist *msg = (const geometry_msgs__msg__Twist *)msgin;  
   const float speed_ang = (msg->angular.z);
   const float speed_lin = (msg->linear.x);
-  w_r = ((speed_lin/(wheel_rad)) + ((speed_ang*wheel_sep)/(2.0*wheel_rad)))*-5;
-  w_l = ((speed_lin/(wheel_rad)) - ((speed_ang*wheel_sep)/(2.0*wheel_rad)))*5;  
-  //USBSerial.printf("%f, %f\n", msg->linear.x, msg->angular.z);
-  //USBSerial.printf("%f, %f\n", w_r, w_l);
+
+  double target_w_r = ((speed_lin/(wheel_rad)) + ((speed_ang*wheel_sep)/(2.0*wheel_rad)))*-5;
+  double target_w_l = ((speed_lin/(wheel_rad)) - ((speed_ang*wheel_sep)/(2.0*wheel_rad)))*5;
+
+  pid_r.set_setpoint(target_w_r);
+  pid_l.set_setpoint(target_w_l);
+
   last_control_msec = millis();
 }
 
@@ -170,11 +178,28 @@ uint8_t crc8(const uint8_t* data, uint8_t len) {
   return crc;
 }
 
+void read_motor_velocities() {
+    bool motor1_read = false;
+    bool motor2_read = false;
+    int timeout = 20; // 20ms timeout
+    unsigned long start_time = millis();
 
-
-
-
-
+    while ((!motor1_read || !motor2_read) && (millis() - start_time < timeout)) {
+        if (Serial1.available() >= 10) {
+            Serial1.readBytes(recvbuf, 10);
+            if (crc8(recvbuf, 9) == recvbuf[9]) {
+                int16_t velocity = (int16_t)(recvbuf[4] << 8 | recvbuf[5]);
+                if (recvbuf[0] == 0x01 && !motor1_read) {
+                    current_w_r = velocity;
+                    motor1_read = true;
+                } else if (recvbuf[0] == 0x02 && !motor2_read) {
+                    current_w_l = velocity;
+                    motor2_read = true;
+                }
+            }
+        }
+    }
+}
 
 
 void setup()
@@ -194,47 +219,40 @@ void setup()
   
   // agent
   state = WAITING_AGENT;
-  //msg.data = 0;
   
   //pin mode
   pinMode(stop_button_pin1, INPUT_PULLUP);
-  //pinMode(stop_lamp, OUTPUT);
 
   //variable initialize
   mode = "run";
 
   // set velocity loop mode ID=1
-  sendbuf[0] = (unsigned char) 0x01;   // motor ID=1
-  sendbuf[1] = (unsigned char) 0xA0;   // motor mode switch command
-  sendbuf[2] = (unsigned char) 0x00;   // null data
-  sendbuf[3] = (unsigned char) 0x00;   // null data
-  sendbuf[4] = (unsigned char) 0x00;   // null data
-  sendbuf[5] = (unsigned char) 0x00;   // null data
-  sendbuf[6] = (unsigned char) 0x00;   // null data
-  sendbuf[7] = (unsigned char) 0x00;   // null data
-  sendbuf[8] = (unsigned char) 0x00;   // null data
-  sendbuf[9] = (unsigned char) 0x02;   // set velosity loop
-  
-  // transmit mode data ID=1
+  sendbuf[0] = (unsigned char) 0x01;
+  sendbuf[1] = (unsigned char) 0xA0;
+  sendbuf[2] = (unsigned char) 0x00;
+  sendbuf[3] = (unsigned char) 0x00;
+  sendbuf[4] = (unsigned char) 0x00;
+  sendbuf[5] = (unsigned char) 0x00;
+  sendbuf[6] = (unsigned char) 0x00;
+  sendbuf[7] = (unsigned char) 0x00;
+  sendbuf[8] = (unsigned char) 0x00;
+  sendbuf[9] = (unsigned char) 0x02;
   Serial1.write(sendbuf, 10); 
-  delay(5);// wait delay
+  delay(5);
   
   // set velocity loop mode ID=2
-  sendbuf[0] = (unsigned char) 0x02;   // motor ID=2
-  sendbuf[1] = (unsigned char) 0xA0;   // motor mode switch command
-  sendbuf[2] = (unsigned char) 0x00;   // null data
-  sendbuf[3] = (unsigned char) 0x00;   // null data
-  sendbuf[4] = (unsigned char) 0x00;   // null data
-  sendbuf[5] = (unsigned char) 0x00;   // null data
-  sendbuf[6] = (unsigned char) 0x00;   // null data
-  sendbuf[7] = (unsigned char) 0x00;   // null data
-  sendbuf[8] = (unsigned char) 0x00;   // null data
-  sendbuf[9] = (unsigned char) 0x02;   // set velosity loop
-  
-  // transmit mode data ID=2
+  sendbuf[0] = (unsigned char) 0x02;
+  sendbuf[1] = (unsigned char) 0xA0;
+  sendbuf[2] = (unsigned char) 0x00;
+  sendbuf[3] = (unsigned char) 0x00;
+  sendbuf[4] = (unsigned char) 0x00;
+  sendbuf[5] = (unsigned char) 0x00;
+  sendbuf[6] = (unsigned char) 0x00;
+  sendbuf[7] = (unsigned char) 0x00;
+  sendbuf[8] = (unsigned char) 0x00;
+  sendbuf[9] = (unsigned char) 0x02;
   Serial1.write(sendbuf, 10); 
-  delay(5);// wait delay
-  
+  delay(5);
 }
 
 void loop()
@@ -258,78 +276,62 @@ void loop()
     case AGENT_DISCONNECTED:
       destroy_entities();
       state = WAITING_AGENT;
-            break;
-
-        default:
-            break;
-
-
-            
+      break;
+    default:
+      break;
     }
 
     
-  // Check for emergency stop button press
   if (digitalRead(stop_button_pin1) == LOW) {
      mode = "stop";
-     USBSerial.printf("stop mode");
      leds[0] = CRGB::Red;
      FastLED.show();
-  }
-     else {
+  } else {
      mode = "run";
-     USBSerial.printf("run mode");
      leds[0] = CRGB::Green;
      FastLED.show();    
-     
-    }
+  }
 
-  // Check the current mode
   if (mode == "run") {
-     //digitalWrite(stop_lamp, LOW);  // Turn off the stop lamp
+    read_motor_velocities();
+
+    w_r = pid_r.compute(current_w_r);
+    w_l = pid_l.compute(current_w_l);
+
+    int16_t wr_cmd = (int16_t)w_r;
+    int16_t wl_cmd = (int16_t)w_l;
 
     // Process packet data ID=1
-    sendbuf[0] = (unsigned char)0x01;  // Motor ID=1 Right
-    sendbuf[1] = (unsigned char)0x64;  // Rotate motor command
-    sendbuf[2] = (unsigned char)w_r;   // Velocity high 8 bits
-    sendbuf[3] = (unsigned char)0x00;  // Velocity low 8 bits
-    sendbuf[4] = (unsigned char)0x00;  // Null data
-    sendbuf[5] = (unsigned char)0x00;  // Null data
-    sendbuf[6] = (unsigned char)0x02;  // Acceleration time
-    sendbuf[7] = (unsigned char)0x00;  // Brake
-    sendbuf[8] = (unsigned char)0x00;  // Null data
-
-    // CRC8 calculation using lookup table
-    sendbuf[9] = crc8(sendbuf, 9);  // CRC8
-
-    // Transmit data for ID=1
+    sendbuf[0] = (unsigned char)0x01;
+    sendbuf[1] = (unsigned char)0x64;
+    sendbuf[2] = (unsigned char)(wr_cmd >> 8);
+    sendbuf[3] = (unsigned char)(wr_cmd & 0xFF);
+    sendbuf[4] = (unsigned char)0x00;
+    sendbuf[5] = (unsigned char)0x00;
+    sendbuf[6] = (unsigned char)0x02;
+    sendbuf[7] = (unsigned char)0x00;
+    sendbuf[8] = (unsigned char)0x00;
+    sendbuf[9] = crc8(sendbuf, 9);
     Serial1.write(sendbuf, 10);
-    delay(2);  // Wait delay
+    delay(2);
 
     // Process packet data ID=2
-    sendbuf[0] = (unsigned char)0x02;  // Motor ID=2 Left
-    sendbuf[1] = (unsigned char)0x64;  // Rotate motor command
-    sendbuf[2] = (unsigned char)w_l;   // Velocity high 8 bits
-    sendbuf[3] = (unsigned char)0x00;  // Velocity low 8 bits
-    sendbuf[4] = (unsigned char)0x00;  // Null data
-    sendbuf[5] = (unsigned char)0x00;  // Null data
-    sendbuf[6] = (unsigned char)0x02;  // Acceleration time
-    sendbuf[7] = (unsigned char)0x00;  // Brake
-    sendbuf[8] = (unsigned char)0x00;  // Null data
-
-    // CRC8 calculation using lookup table
-    sendbuf[9] = crc8(sendbuf, 9);  // CRC8
-
-    // Transmit data for ID=2
+    sendbuf[0] = (unsigned char)0x02;
+    sendbuf[1] = (unsigned char)0x64;
+    sendbuf[2] = (unsigned char)(wl_cmd >> 8);
+    sendbuf[3] = (unsigned char)(wl_cmd & 0xFF);
+    sendbuf[4] = (unsigned char)0x00;
+    sendbuf[5] = (unsigned char)0x00;
+    sendbuf[6] = (unsigned char)0x02;
+    sendbuf[7] = (unsigned char)0x00;
+    sendbuf[8] = (unsigned char)0x00;
+    sendbuf[9] = crc8(sendbuf, 9);
     Serial1.write(sendbuf, 10);
-    delay(2);  // Wait delay
+    delay(2);
 
-    } 
-  else if (mode == "stop") {
-    // Stop the motors
+  } else if (mode == "stop") {
     w_r = 0x00;
     w_l = 0x00;
-    // Turn on the stop lamp
-    //digitalWrite(stop_lamp, HIGH);
    }
  
   RCCHECK(rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1)));
